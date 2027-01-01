@@ -44,6 +44,8 @@ class PrepareTests(unittest.TestCase):
             writer.write("# header\n40 10 4\n10 40 3\n20 40 2\n10 40 4\n40 10 5\n20 20 7\n")
         data = self.run_cli("mathoverflow", "--input", src, "--at", 4, "--windows", 1, 2, 3, "--domain", 20)
         self.assertEqual((data["K"], data["vertices"], data["self_loops_removed"]), (20, 3, 1))
+        self.assertEqual((data["input_records"], data["directed_events"], data["events"]), (6, 6, 5))
+        self.assertEqual((data["source_vertices"], data["destination_vertices"]), (3, 3))
         self.assertEqual(data["active_edges"], {"1": 2, "2": 2, "3": 3})
         stream = (self.out / "stream.tsv").read_bytes()
         self.assertEqual(stream, b"2\t0\t2\n1\t0\t3\n0\t1\t4\n1\t0\t4\n0\t1\t5\n")
@@ -67,8 +69,12 @@ class PrepareTests(unittest.TestCase):
                         expected[x, y] = when
                 path = folder / f"{w}.tsv"
                 self.assertEqual(path.read_text(), "".join(f"{x}\t{y}\t{when}\n" for (x, y), when in expected.items()))
-                self.assertEqual(result[str(w)]["E"], len(expected))
-                self.assertEqual(result[str(w)]["sha256"], hashlib.sha256(path.read_bytes()).hexdigest())
+                snapshot = result[str(w)]
+                count = sum(t - w < when <= t for _, _, when in rows)
+                self.assertEqual(snapshot["events"], count)
+                self.assertEqual(snapshot["duplicates_removed"], count - len(expected))
+                self.assertEqual(snapshot["E"], len(expected))
+                self.assertEqual(snapshot["sha256"], hashlib.sha256(path.read_bytes()).hexdigest())
 
     def test_reddit_files_and_timezones(self):
         header = "SOURCE_SUBREDDIT\tTARGET_SUBREDDIT\tPOST_ID\tTIMESTAMP\tPOST_LABEL\tPROPERTIES\n"
@@ -80,12 +86,26 @@ class PrepareTests(unittest.TestCase):
         self.assertEqual(data["windows"], [20000, 40000, 60000, 80000, 100000])
         self.assertEqual((self.out / "stream.tsv").read_text(), "0\t1\t1388534401\n1\t0\t1388534401\n")
 
+    def test_reddit_counts_distinct_endpoints_and_data_rows(self):
+        header = "SOURCE_SUBREDDIT\tTARGET_SUBREDDIT\tTIMESTAMP\n"
+        title = self.base / "title.tsv"
+        self.src.write_text(header + "a\tb\t2014-01-01 00:00:00\n\n# ignored\na\tc\t2014-01-01 00:00:01\n")
+        title.write_text(header + "a\tb\t2014-01-01 00:00:02\n")
+        data = self.run_cli("reddit", "--input", self.src, title, "--windows", 2, 3)
+        self.assertEqual([s["input_records"] for s in data["sources"]], [2, 1])
+        self.assertEqual((data["input_records"], data["directed_events"]), (3, 3))
+        self.assertEqual((data["source_vertices"], data["destination_vertices"]), (1, 2))
+        self.assertEqual((data["vertices"], data["K"]), (3, 3))
+        self.assertEqual(data["snapshots"]["2"]["duplicates_removed"], 0)
+        self.assertEqual(data["snapshots"]["3"]["duplicates_removed"], 1)
+
     def test_dblp_requires_explicit_conversion(self):
         self.src.write_text("# directed conversion required\n11 33\n33 99\n")
         self.run_cli("dblp", "--input", self.src, error="--dblp-map")
         self.assertFalse(self.out.exists())
         self.run_cli("dblp", "--download", error="--dblp-proxy")
         data = self.run_cli("dblp", "--input", self.src, "--dblp-proxy", "bidirectional", "--windows", 1, 2)
+        self.assertEqual((data["input_records"], data["directed_events"], data["events"]), (2, 4, 4))
         self.assertEqual(data["active_edges"], {"1": 2, "2": 4})
         self.assertEqual((data["t"], data["clock"], data["dblp_proxy"]), (2, "row-index", "bidirectional"))
 
@@ -97,6 +117,7 @@ class PrepareTests(unittest.TestCase):
         self.run_cli("dblp", *args, error="entry for row 2")
         mapping.write_text("1 reverse 10\n2 bidirectional 5\n")
         data = self.run_cli("dblp", *args)
+        self.assertEqual((data["input_records"], data["directed_events"]), (2, 3))
         self.assertEqual((data["events"], data["t"], data["dblp_proxy"]), (3, 10, None))
         self.assertEqual((self.out / "stream.tsv").read_text(), "0\t2\t5\n2\t0\t5\n0\t1\t10\n")
 

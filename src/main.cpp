@@ -10,6 +10,7 @@
 #include <csignal>
 #include <cstdlib>
 #include <fstream>
+#include <functional>
 #include <iomanip>
 #include <iostream>
 #include <limits>
@@ -17,6 +18,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <system_error>
+#include <utility>
 
 namespace tg {
 namespace {
@@ -90,15 +92,26 @@ std::vector<Edge> read_stream(const Options& o) {
     return edges;
 }
 
-bool active(Query q, uint64_t t) { return t <= q.time && q.time-t < q.window; }
+template<class T, class Compare = std::less<>>
+std::pair<size_t, size_t> active_range(const std::vector<T>& records, Query q, Compare before = {}) {
+    auto after = [&](uint64_t t) {
+        auto it = std::upper_bound(records.begin(), records.end(), t, before);
+        return static_cast<size_t>(it - records.begin());
+    };
+    // A negative lower bound includes all arrivals at timestamp zero.
+    return {q.time < q.window ? 0 : after(q.time - q.window), after(q.time)};
+}
 
 void validate(const Options& o, const std::vector<Edge>& stream) {
     for (auto q : o.queries) {
+        auto [first, last] = active_range(stream, q, [](uint64_t t, const Edge& x){ return t < x.time; });
         std::set<uint64_t> seen;
-        for (auto x : stream) if (active(q, x.time))
+        for (size_t i = first; i < last; ++i) {
+            const auto& x = stream[i];
             if (!seen.insert((uint64_t(x.u)<<32)|x.v).second)
                 throw std::invalid_argument("duplicate active ordered pair; normalize with scripts/prepare.py");
-        uint64_t e = seen.size();
+        }
+        uint64_t e = last - first;
         if (e && e > std::numeric_limits<uint64_t>::max()/e/e)
             throw std::length_error("E^3 must be below 2^64 for the 32-bit ring");
         uint64_t b = o.cfg.variant == "full" ? o.cfg.K : std::min<uint64_t>(o.cfg.K, e);
@@ -150,10 +163,10 @@ void worker(int id, int owner, Links net, const Options& o) {
             receive_all(owner, times.data()+before, count*sizeof(uint64_t));
             receive_all(owner, shares.data()+before*width, count*width*sizeof(Share));
         }
-        auto selected = [&](uint64_t t){ return active(q,t); };
-        Rows input(std::count_if(times.begin(), times.end(), selected), width);
-        for (size_t i = 0, j = 0; i < times.size(); ++i)
-            if (selected(times[i])) std::copy_n(shares.data()+i*width, width, input[j++]);
+        auto [first, last] = active_range(times, q);
+        Rows input(last - first, width);
+        if (input.n)
+            std::copy_n(shares.data() + first*width, input.data.size(), input.data.begin());
         Word ready = 1, other;
         for (int i = 0; i < 2; ++i)
             net.exchange(net.prev, net.next, &ready, &other, sizeof(Word));

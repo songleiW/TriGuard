@@ -64,6 +64,33 @@ class Protocol(unittest.TestCase):
             self.assertEqual([r["upload_bytes"] for r in rows], [1008,168,0,0])
             self.assertEqual(rows[0]["server_bytes"], rows[1]["server_bytes"])
 
+    def test_window_boundaries_and_history(self):
+        k = 5
+        end = 2**64 - 1
+        stream = [(0, 1, 0), (1, 2, 0), (0, 2, 1), (2, 0, 1), (3, 2, 1),
+                  (3, 4, 2), (4, 0, 2), (0, 1, 3), (1, 3, end)]
+        queries = [(0, 1), (1, 2), (2, 1), (2, 3), (1, 1), (0, 1),
+                   (3, 3), (4, 1), (end, 1), (1, 2)]
+        rows = self.execute(stream, k, queries)
+        self.assertEqual([r["uploaded_edges"] for r in rows], [2, 3, 2, 0, 0, 0, 1, 0, 1, 0])
+        for row, (t, w) in zip(rows, queries):
+            edges = [(u, v) for u, v, ts in stream if t - w < ts <= t]
+            self.assertEqual((row["cycle"], row["flow"]), triples(edges))
+            self.assertEqual((row["E"], row["B"]), (len(edges), min(k, len(edges))))
+            self.assertEqual(row["stages"]["secPrep"]["sorts"], int(0 < len(edges) < k))
+
+    def test_label_scan_work(self):
+        e, k = 128, 256
+        edges = [(i, (i + 1) % e, 1) for i in range(e)]
+        expansion = 2 * e * ((1 << e.bit_length()) - 2)
+        rounds = {}
+        for scan, expected in [("sequential", 6528), ("parallel", 10269)]:
+            row, = self.execute(edges, k, [(1, 1)], "--scan", scan)
+            prep = row["stages"]["secPrep"]
+            self.assertEqual(prep["reshares"] - expansion, expected)
+            rounds[scan] = prep["rounds"]
+        self.assertEqual(rounds["sequential"] - rounds["parallel"], 3 * e - 16)
+
     def test_every_three_vertex_graph(self):
         pairs = list(itertools.permutations(range(3), 2))
         graphs = [[p for i, p in enumerate(pairs) if mask >> i & 1] for mask in range(64)]

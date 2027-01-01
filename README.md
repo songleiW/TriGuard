@@ -4,9 +4,9 @@
 
 TriGuard counts directed cycle and flow triangles in a sliding window. The graph owner uploads secret shares of each edge once. The servers derive a one-hot representation for each snapshot and reuse the stored endpoint shares across queries. Only the owner reconstructs the two counts.
 
-[Quick start](#quick-start) · [Protocol](#how-the-encoding-works) · [Experiments](#experiments) · [Baselines](#external-baselines) · [Metrics](#measurement-boundaries)
+[Full paper](TriGuard_full_version.pdf) · [Quick start](#quick-start) · [Protocol](#how-the-encoding-works) · [Experiments](#experiments) · [Baselines](#external-baselines) · [Metrics](#measurement-boundaries)
 
-This repository contains source code, tests and build instructions. Demonstrations and tests generate their inputs locally. Experiments write new measurements to a local output directory. No datasets, historical measurements or precomputed figures are bundled.
+Run `make verify` for an offline check or `make ablation` for the encoding experiment in Section 10.3. The [experiment guide](#experiments) also covers the four datasets and external baselines in Sections 10.1–10.2. The repository contains no datasets or benchmark logs. Each run generates its own inputs or reads the snapshots you prepare.
 
 ## Quick start
 
@@ -53,11 +53,11 @@ For an edge `u → v`, the cycle witnesses are `in(u) ∩ out(v)` and the flow w
 | `5`, `6` | [main.cpp](src/main.cpp), `Snapshot::prepare` in [protocol.cpp](src/protocol.cpp) | Previously uploaded endpoint bits remain unchanged |
 | `6` | `Snapshot::labels`, `prefix_layer` and `expand` | Each candidate has one column and all its copies inherit it |
 | `7` and Appendix A | `Snapshot::aggregate_both` | The first vertex copy carries the aggregate after adjacent differencing |
-| `8` | `Snapshot::copy` and `count` | Two gated reverse passes precede two dot products per edge |
-| `9` | `RSS::reshare`, `stable_order`, `apply` and `shuffle` | Fresh masks for every invocation, including a reused sorting order |
-| `10` and Appendix E | `query`, `print_result` and [experiments.py](scripts/experiments.py) | All four stage totals come from the same query |
+| `8` and Appendices B–C | `Snapshot::copy` and `count` | Two gated reverse passes precede two dot products per edge |
+| `9` and Appendix D | `RSS::reshare`, `stable_order`, `apply` and `shuffle` | Fresh masks for every invocation, including a reused sorting order |
+| `10` | `query`, `print_result` and [experiments.py](scripts/experiments.py) | All four stage totals come from the same query |
 
-A multi-query invocation uploads up to the largest time requested so far. Each server retains its local history and selects the interval `(T-W,T]` for a query. This permits later queries about earlier windows. Storage for this replay mode grows with the uploaded prefix. The executable processes a finite timestamped file. It does not garbage-collect expired history.
+A multi-query invocation uploads up to the largest time requested so far. Each server retains its local history and uses binary search on the public timestamps to select `(T-W,T]` for a query. This permits later queries about earlier windows. Storage for this replay mode grows with the uploaded prefix. The executable processes a finite timestamped file. It does not garbage-collect expired history.
 
 ## Input and output
 
@@ -81,32 +81,48 @@ The secure protocol expects a loop-free snapshot with at most one active copy of
 
 ## Experiments
 
-Run commands from the repository root. Use an empty output directory for each new run. To resume an interrupted run, repeat its command with `--resume` and the same executable, inputs and settings. Local builds, datasets and generated outputs are excluded from Git and from the Docker build context.
+Run commands from the repository root and use a fresh directory for each run. The experiment driver accepts `--resume` with the original settings, binaries and inputs. Git and Docker exclude local builds, datasets and generated outputs.
 
-| Paper item | Command or entry point | What to inspect |
+| Paper item | Entry point | What to inspect |
 | --- | --- | --- |
-| Sections 5–8 | `make demo` | Two snapshots, one new upload and both triangle counts |
-| Section 10.1 | `python3 scripts/prepare.py --help` | Input hashes, time units, query endpoint and active edges |
-| Section 10.2, Figures 8–9 | `python3 scripts/experiments.py compare --help` | Matched runtime and traffic from the enabled methods |
-| Section 10.3 | `make ablation` | 20 streams × 9 prefixes × 4 configurations |
-| Appendix E | `breakdown.csv` in each run | Incremental and cumulative costs ending at `secCount` |
+| Sections 5–8 | `make demo` | Two snapshots, one new upload and both counts |
+| Section 10.1 | [prepare.py](scripts/prepare.py) and `compare --plan` | Input hashes, time units, active edges and memory requirements |
+| Section 10.2, Figures 7–8 | [experiments.py](scripts/experiments.py) `compare` | Per-snapshot runtime and total server traffic on matching windows |
+| Section 10.3, Table 2 and Figure 9 | `make ablation` | Compare vector widths, permutation reuse and scan order using new executions of the three-server protocol |
 
 ### Encoding ablation
 
-The smoke test and ablation generate directed streams with a reproducible seed. The runner compares Full, Recompute and Reuse with a parallel scan, then runs Reuse with a sequential scan. It checks both exact counts against a plaintext implementation using neighbor sets. No network download is required.
+```sh
+make ablation
+```
+
+The command builds TriGuard, executes all four configurations and exports the results under `runs/ablation`. It requires no external datasets, baseline installations or TeX distribution. To apply the [Linux network settings](#measurement-boundaries) in a separate run, use `sh scripts/network.sh make ablation OUT=runs/shaped`.
+
+At `K = 256`, each stream starts with `0 → 1`, `1 → 2`, `2 → 0` and `0 → 2`. The generator uses MT19937 with seeds 0–19. Each draw supplies two endpoint IDs from the low two bytes. It rejects loops and repeated ordered pairs. Each stream supplies nine prefixes with `E = 32, 64, 128, 192, 251, 252, 255, 256, 512`.
+
+The runner executes Full, Recompute and Reuse with a parallel scan and Reuse with a sequential scan. For all 180 snapshots and 720 trials, it checks the cycle and flow counts against both neighbor-set intersections and direct enumeration of two-hop paths. It verifies the stream hashes, owner uploads, vector width, tuple buffers, number of composite orders generated and re-sharing counts for copying and counting. A missing or duplicated trial stops the export.
+
+| File | Contents |
+| --- | --- |
+| `run.json` | Seed, generator, number of trials, platform, binary hash and Linux loopback queue settings when available |
+| `raw.jsonl` | One record per query, including both triangle counts, uploads, runtime and protocol counters |
+| `ablation.csv` | Medians for each of the 36 combinations of prefix size, variant and scan |
+| `ablation.tex` | A booktabs fragment with the columns of Table 2 and one row per prefix size |
+| `scan.tex` | A standalone PGFPlots figure comparing the two scans at the seven sizes in Figure 9 |
+
+The table and figure report the current execution. The implementation counts every exchange in the radix sort and each shuffle phase. Its round counts and traffic can differ from the values printed in the paper. Runtime also depends on the hardware and network. Scan savings use `100 × (1 − Reuse / Full)` on unrounded median runtimes. Negative values indicate a slowdown. At `E >= K` all variants use the original ID columns. Independent runs can differ slightly in elapsed time even with identical protocol counters.
+
+For a short run, use `python3 scripts/experiments.py ablation --streams 1 --out runs/short` after `make build`. Set `--seed` to select the first stream seed. To verify a saved run and rebuild its outputs without running the protocol again, use the following commands. Omit `--tex-only` to compile the figure with `pdflatex` and PGFPlots.
 
 ```sh
-make smoke
-make ablation
+python3 scripts/experiments.py summarize --out runs/ablation
 python3 scripts/table.py --out runs/ablation
 python3 scripts/plot.py --out runs/ablation --tex-only
 ```
 
-Use `python3 scripts/experiments.py ablation --streams 1 --out runs/short` for a shorter run. Change `--seed` to generate a different set of streams. The table uses the parallel configurations. The scan figure compares the two label scans.
-
 ### Prepare temporal inputs
 
-The [preparation script](scripts/prepare.py) accepts local files or fetches public files from [SNAP](https://snap.stanford.edu/data/) when given `--download`. It assigns dense IDs, removes loops and retains the most recent event for each ordered pair in each window. Each output directory contains a local manifest with input hashes, the public domain size, query time, window widths and active edge counts.
+The [preparation script](scripts/prepare.py) accepts local files or fetches public files from [SNAP](https://snap.stanford.edu/data/) when given `--download`. It assigns dense IDs, removes loops and retains the most recent event for each ordered pair in each window. Each `manifest.json` records source hashes, input rows, directed events, removed loops, distinct source and destination counts, their union, the ID domain and the time convention. Per-window entries give the event count, duplicates removed, final `E` and snapshot hash.
 
 ```sh
 for dataset in mathoverflow reddit askubuntu; do
@@ -117,6 +133,8 @@ python3 scripts/windows.py --data data/mathoverflow
 
 MathOverflow and Ask Ubuntu use interaction timestamps. Reddit combines body and title hyperlinks and converts timestamps to UTC seconds. Pass `--input FILE` in place of `--download` for local files. For local directed triples, use `--format triples`. The default endpoint is the latest timestamp. The default widths are 20,000 through 100,000 seconds in steps of 20,000. Set `--at T`, `--windows W1 W2 ...` and `--domain K` to match a particular experiment. The window audit checks attainable active edge counts across query times.
 
+For the two public Reddit files, the parser counts 858,488 records after excluding both header lines. There are 55,863 distinct sources and 67,180 distinct endpoints across both roles. The dense ID map covers the union so that a destination-only vertex keeps its ID. Check the manifest when comparing with the source count and file line count in Section 10.1.
+
 For temporal DBLP, provide the directed timestamped stream. Replace the input path below with its location.
 
 ```sh
@@ -125,19 +143,24 @@ python3 scripts/prepare.py --dataset dblp --input /path/to/dblp.tsv --format tri
 
 The public SNAP DBLP graph is static and undirected. With `--download`, supply a `--dblp-map FILE` containing one-based row number, direction (`as-listed`, `reverse` or `bidirectional`) and timestamp for each edge. The optional `--dblp-proxy as-listed` uses row order as time and labels the output accordingly. Keep proxy runs separate from temporal DBLP experiments.
 
-### Runtime, communication and stage costs
+### Figures 7 and 8
 
-Begin with one prepared input. The comparison driver runs TriGuard alone by default. Each prepared snapshot is a separate invocation. Use multiple `--query` flags on the native executable to study upload reuse.
+Build the executable with `make build` and begin with one prepared input. The comparison driver runs TriGuard alone by default. Each prepared snapshot is a separate invocation. Use multiple `--query` flags on the native executable to study upload reuse.
 
 ```sh
+python3 scripts/experiments.py compare --data data/mathoverflow --plan
 python3 scripts/experiments.py compare --data data/mathoverflow --out runs/mathoverflow
 python3 scripts/plot.py --out runs/mathoverflow --tex-only
 ```
 
-After [building the external baselines](#external-baselines) and preparing all four datasets, run the following commands. Omit either baseline flag to skip that method. MP-SPDZ enumerates edge triples, so check the active edge counts before scheduling a full run.
+`--plan` validates the snapshots without launching a protocol. It prints the clock, `t`, `W`, `K`, `E`, `B`, the two tuple buffers per server and the number of unordered edge triples for MP-SPDZ. The default buffer cap is 1,024 MiB per server. Set `--max-tuple-mib M` or `TRIGUARD_MAX_TUPLE_MIB` to change it. Allow additional RAM for all three processes, temporary storage and the baseline. Check the cubic triple count before scheduling large runs.
+
+After [building the external baselines](#external-baselines) and preparing the four datasets, use the following commands on a [Linux host with network shaping](#measurement-boundaries). Omit either baseline flag to skip that method. The example uses three repetitions.
 
 ```sh
-python3 scripts/experiments.py compare \
+python3 scripts/experiments.py compare --plan \
+  --data data/mathoverflow data/reddit data/askubuntu data/dblp
+sh scripts/network.sh python3 scripts/experiments.py compare \
   --data data/mathoverflow data/reddit data/askubuntu data/dblp \
   --mp-spdz "$MP_SPDZ_ROOT" --sectric "$SECTRIC_ROOT" \
   --repeats 3 --out runs/comparison
@@ -145,9 +168,17 @@ python3 scripts/experiments.py summarize --out runs/comparison
 python3 scripts/plot.py --out runs/comparison --tex-only
 ```
 
-The runner records settings in `run.json` and per-query measurements in `raw.jsonl`. The summary uses medians for matched configurations. In `breakdown.csv`, each cumulative boundary includes all preceding stages. The `secCount` boundary is the total. Use increments for stacked bars. The figure exporter generates runtime, communication and both breakdown plots. Omit `--tex-only` to compile the figures with `pdflatex` and PGFPlots.
+The runner writes configuration and binary hashes to `run.json` and per-query measurements to `raw.jsonl`. Omit `--tex-only` to compile the figures using `pdflatex` and PGFPlots.
 
-Keep the input manifests, revision, hardware settings, run configuration and raw logs together when reporting measurements. The scripts compute results from the executions on your host. Reproducing a specific figure requires matching the input streams, time mapping, query endpoints, implementation and network conditions.
+| Output | Interpretation |
+| --- | --- |
+| `summary.csv` | Median runtime and traffic per method and window |
+| `runtime.tex`, `communication.tex` | Figure 7 uses all enabled methods. Figure 8 compares aggregate server traffic for TriGuard and MP-SPDZ |
+| `comparison.csv` | Per-window speedup `MP-SPDZ / TriGuard`, traffic saving `100 × (1 − TriGuard / MP-SPDZ)` and runtime overhead `100 × (TriGuard / Sectric − 1)` |
+| `datasets.csv`, `overall.csv` | Arithmetic means of matched ratios by dataset and across all settings. The `n_` columns count available pairs. Missing baselines leave their metrics blank |
+| `breakdown.csv` | Additional stage diagnostics. Use increments for stacked bars. The cumulative value at `secCount` is the query total |
+
+Figures 7–8 depend on the exact inputs, query endpoints, time mapping, hardware and network conditions. The downloader defaults to the final timestamp of each available stream. To repeat a specific run, preserve its manifests and supply the corresponding query settings and directed DBLP input. The local runner co-locates the owner and three server processes. Section 10.1 used a separate owner machine.
 
 ## Measurement boundaries
 
@@ -160,7 +191,7 @@ Timing uses a monotonic clock in each process. The runtime is the maximum of the
 
 A round counts one batched ring exchange or one pairwise shuffle phase. TCP segmentation and local computation add no rounds. The `reshares` field counts scalar results outside sorting and permutation. Sorting work is included in bytes, elapsed time and rounds. The `sorts` counter records composite orders generated. The two tuple buffers use `2 × 3E × (2ell + 1 + 6B) × 8` bytes per party. This excludes the stream archive, radix keys, transient label and tree storage, and transport buffers.
 
-Communication plots use aggregate GB (10⁹ bytes). The encoding table reports mean MB per server and tuple-buffer memory in MiB per server. Owner traffic is recorded separately.
+Communication plots use aggregate GB (10⁹ bytes). The native ablation divides total sent bytes by three and reports decimal MB per server. Tuple-buffer memory is in MiB per server. Owner traffic is recorded separately.
 
 On Linux with `iproute2`, `util-linux` and user namespaces enabled, an optional wrapper configures a temporary network namespace for the run.
 

@@ -23,6 +23,7 @@ jobs:
         run: sh scripts/network.sh tc qdisc show dev lo | grep -F 'rate 8Gbit'
       - run: make verify
       - run: python3 scripts/experiments.py ablation --streams 1 --out runs/ci
+      - run: python3 scripts/experiments.py summarize --out runs/ci
       - run: python3 scripts/table.py --out runs/ci
       - run: python3 scripts/plot.py --out runs/ci --tex-only
       - run: cmake -S . -B build-sanitized -DCMAKE_BUILD_TYPE=Debug -DSANITIZERS=address,undefined

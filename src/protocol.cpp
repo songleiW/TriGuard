@@ -86,10 +86,12 @@ class Snapshot {
             for (; s < n; s *= 2) prefix_layer(affine, 2*s-1, s);
             for (s /= 2; s; s /= 2) prefix_layer(affine, 3*s-1, s);
         } else {
-            for (size_t j = 1; j < n; ++j) {
+            const Vec initial(h);
+            for (size_t j = 0; j < n; ++j) {
+                const Share* previous = j ? affine[j-1]+1 : initial.data();
                 Words v(h);
                 for (size_t k = 0; k < h; ++k)
-                    v[k] = affine[j][0].product(affine[j-1][1+k]);
+                    v[k] = affine[j][0].product(previous[k]);
                 auto p = rss.reshare(std::move(v));
                 for (size_t k = 0; k < h; ++k) affine[j][1+k] = affine[j][1+k] + p[k];
             }

@@ -27,6 +27,8 @@ smoke: build
 
 ablation: build
 	$(PYTHON) scripts/experiments.py ablation --out "$(OUT)/ablation"
+	$(PYTHON) scripts/table.py --out "$(OUT)/ablation"
+	$(PYTHON) scripts/plot.py --out "$(OUT)/ablation" --tex-only
 
 verify: test
 	$(PYTHON) scripts/verify.py

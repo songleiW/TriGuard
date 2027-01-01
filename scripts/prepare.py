@@ -8,6 +8,7 @@ import json
 import shutil
 import tempfile
 import urllib.request
+from bisect import bisect_right
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -69,7 +70,7 @@ def reddit_time(value):
     return timestamp(int(dt.timestamp()))
 
 
-def events(path, fmt, proxy, mapping):
+def events(path, fmt, proxy, mapping, source=None):
     records = iter(lines(path))
     if fmt == "reddit-tsv":
         _, header = next(records, (None, ""))
@@ -79,6 +80,7 @@ def events(path, fmt, proxy, mapping):
         except ValueError:
             raise ValueError(f"{path.name}: expected a SNAP Reddit TSV header") from None
     schedule = iter(lines(mapping)) if mapping else None
+    rank = 0
     for rank, (n, line) in enumerate(records, 1):
         try:
             if fmt == "reddit-tsv":
@@ -113,6 +115,8 @@ def events(path, fmt, proxy, mapping):
             raise ValueError(f"{path.name}:{n}: {exc}") from None
     if schedule is not None and next(schedule, None) is not None:
         raise ValueError("DBLP map contains extra rows")
+    if source is not None:
+        source["input_records"] = rank
 
 
 def write_edges(path, edges):
@@ -127,18 +131,22 @@ def write_edges(path, edges):
 def snapshots(rows, t, windows, directory):
     directory.mkdir()
     latest = {}
+    times = []
     lower = t - max(windows)
     for pos, (s, d, time) in enumerate(rows):
         if time > t:
             break
         if time > lower:
+            times.append(time)
             latest[s, d] = pos
     active = [rows[p] for p in sorted(latest.values())]
     result = {}
     for width in windows:
         path = directory / f"{width}.tsv"
         count = write_edges(path, (r for r in active if r[2] > t - width))
-        result[str(width)] = {"path": "snapshots/" + path.name, "E": count, "sha256": digest(path)}
+        events_in_window = len(times) - bisect_right(times, t - width)
+        result[str(width)] = {"path": "snapshots/" + path.name, "E": count, "sha256": digest(path),
+                              "events": events_in_window, "duplicates_removed": events_in_window - count}
     return result
 
 
@@ -150,15 +158,18 @@ def prepare(args, out):
     elif fmt == "auto":
         fmt = "reddit-tsv" if args.dataset == "reddit" else "triples"
     ids, rows, sources = {}, [], []
+    source_ids, destination_ids = set(), set()
     latest_time, loops = None, 0
     for index, path in enumerate(paths):
         info = {"file": path.name, "sha256": digest(path)}
         if args.download:
             info["url"] = SNAP + FILES[args.dataset][index]
         sources.append(info)
-        for src, dst, time in events(path, fmt, args.dblp_proxy, args.dblp_map):
+        for src, dst, time in events(path, fmt, args.dblp_proxy, args.dblp_map, info):
             s = ids.setdefault(src, len(ids))
             d = ids.setdefault(dst, len(ids))
+            source_ids.add(s)
+            destination_ids.add(d)
             latest_time = time if latest_time is None else max(latest_time, time)
             if s == d:
                 loops += 1
@@ -178,6 +189,9 @@ def prepare(args, out):
     snaps = snapshots(rows, t, args.windows, out / "snapshots")
     manifest = {
         "dataset": args.dataset, "K": K, "vertices": len(ids), "t": t,
+        "source_vertices": len(source_ids), "destination_vertices": len(destination_ids),
+        "input_records": sum(source["input_records"] for source in sources),
+        "directed_events": len(rows) + loops,
         "windows": args.windows, "active_edges": {w: v["E"] for w, v in snaps.items()},
         "snapshots": snaps, "events": len(rows), "self_loops_removed": loops,
         "format": fmt, "sources": sources, "stream_sha256": digest(stream),
