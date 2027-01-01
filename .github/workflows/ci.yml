@@ -1,0 +1,27 @@
+name: Verify TriGuard
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  core:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - name: Check tracked paths against the source allowlist
+        run: test -z "$(git ls-files --cached --ignored --exclude-per-directory=.gitignore)"
+      - run: sudo apt-get update && sudo apt-get install -y cmake g++ libssl-dev python3
+      - run: make verify
+      - run: python3 scripts/experiments.py ablation --streams 1 --out runs/ci
+      - run: python3 scripts/table.py --out runs/ci
+      - run: python3 scripts/plot.py --out runs/ci --tex-only
+      - run: cmake -S . -B build-sanitized -DCMAKE_BUILD_TYPE=Debug -DSANITIZERS=address,undefined
+      - run: cmake --build build-sanitized --parallel 2
+      - run: UBSAN_OPTIONS=halt_on_error=1 ctest --test-dir build-sanitized --output-on-failure
+  container:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - run: docker build -t triguard .
+      - run: docker run --rm --network none triguard > /dev/null
