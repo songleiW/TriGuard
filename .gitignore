@@ -3,6 +3,7 @@
 !/.gitattributes
 !/.dockerignore
 !/README.md
+!/TriGuard_full_version.pdf
 !/LICENSE
 !/CMakeLists.txt
 !/Makefile

@@ -9,7 +9,7 @@ for tool in unshare ip tc; do
 done
 exec unshare --user --map-root-user --net -- sh -eu -c '
     ip link set lo up
-    tc qdisc add dev lo root netem delay 500us rate 1gbit limit 10000
+    tc qdisc add dev lo root netem delay 500us rate 8gbit limit 10000
     tc qdisc show dev lo >&2
     exec "$@"
 ' sh "$@"

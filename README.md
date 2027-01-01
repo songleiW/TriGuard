@@ -168,7 +168,7 @@ On Linux with `iproute2`, `util-linux` and user namespaces enabled, an optional 
 sh scripts/network.sh python3 scripts/experiments.py smoke --out runs/shaped
 ```
 
-The wrapper applies a shared 1 Gbit/s rate and 0.5 ms one-way delay to loopback egress inside the new namespace. It leaves the host interface unchanged. Some Linux installations restrict unprivileged namespaces. If the command fails, use a host configured for network experiments. The default commands use ordinary loopback.
+The wrapper limits aggregate loopback traffic in the temporary namespace to 1 GB/s (8 Gbit/s) with a one-way delay of 0.5 ms. It leaves the host interface unchanged. Some Linux installations restrict unprivileged namespaces. If the command fails, use a host configured for network experiments. The default commands use ordinary loopback.
 
 ## Privacy boundary
 

@@ -10,7 +10,17 @@ jobs:
       - uses: actions/checkout@v6
       - name: Check tracked paths against the source allowlist
         run: test -z "$(git ls-files --cached --ignored --exclude-per-directory=.gitignore)"
-      - run: sudo apt-get update && sudo apt-get install -y cmake g++ libssl-dev python3
+      - run: sudo apt-get update && sudo apt-get install -y cmake g++ libssl-dev python3 iproute2 util-linux
+      - name: Check network namespace support
+        id: netns
+        run: |
+          sh -n scripts/network.sh
+          if unshare --user --map-root-user --net -- true; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Verify network shaping
+        if: steps.netns.outputs.available == 'true'
+        run: sh scripts/network.sh tc qdisc show dev lo | grep -F 'rate 8Gbit'
       - run: make verify
       - run: python3 scripts/experiments.py ablation --streams 1 --out runs/ci
       - run: python3 scripts/table.py --out runs/ci
