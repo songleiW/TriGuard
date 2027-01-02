@@ -6,7 +6,7 @@ TriGuard counts directed cycle and flow triangles in a sliding window. The graph
 
 [Full paper](TriGuard_full_version.pdf) · [Quick start](#quick-start) · [Protocol](#how-the-encoding-works) · [Experiments](#experiments) · [Baselines](#external-baselines) · [Metrics](#measurement-boundaries)
 
-Run `make verify` for an offline check or `make ablation` for the encoding experiment in Section 10.3. The [experiment guide](#experiments) also covers the four datasets and external baselines in Sections 10.1–10.2. The repository contains no datasets or benchmark logs. Each run generates its own inputs or reads the snapshots you prepare.
+Start with `make verify` for an offline check. Run `make demo` to follow the example in Figure 4 or `make ablation` for the encoding experiment in Section 10.3. The [experiment guide](#experiments) maps each command to the paper and its output files. The scripts generate synthetic inputs locally and read real-world snapshots from a directory you prepare.
 
 ## Quick start
 
@@ -16,7 +16,7 @@ Run from the repository root. The example and tests work offline with a C++17 co
 
 ```sh
 sudo apt-get update
-sudo apt-get install -y build-essential cmake libssl-dev python3 ca-certificates
+sudo apt-get install -y build-essential cmake libssl-dev python3 ca-certificates iproute2 util-linux
 make verify
 ```
 
@@ -39,11 +39,24 @@ The default container runs the two example queries. To keep output files, mount 
 
 `make verify` builds the executable, runs the tests, checks the example, runs 16 small trials in a temporary directory, regenerates CSV files and exports a plot source. Tests that require external executables are conditional. For a native build without tests use `make build`.
 
-Run the two-window example from Sections 5–8 with `make demo`. The [stream generator](scripts/demo.py) uses zero-based IDs. When the window slides, one edge expires and one arrives. Check `uploaded_edges` in the second JSON record to see which records the owner had to send. Only the new edge incurs an upload.
+### Two overlapping windows
+
+Run `make demo` to evaluate the two snapshots from Figures 2 and 4. The [example stream](scripts/demo.py) uses zero-based IDs, `K = 8` and `W = 6`. Each query emits one JSON record.
+
+| Snapshot | Active edges `E` | Width `B` | `cycle` | `flow` | `uploaded_edges` |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| G₆ | 6 | 6 | 1 | 1 | 6 |
+| G₇ | 6 | 6 | 0 | 2 | 1 |
+
+In G₇, the new edge `v₂ → v₁` makes `v₁` a candidate. Its latest outgoing edge, `v₁ → v₄`, now has rank 5. The servers use column 5 for `v₁` in both neighbor vectors for `v₂ → v₄`. The owner uploads only the new edge. The servers reuse the shares of the five surviving edges.
 
 ## How the encoding works
 
-Let `K` be the public vertex domain size and `E` the active edge count. A vertex can witness a directed triangle only if it has an incoming and an outgoing edge. When `E < K`, the servers assign each eligible vertex the rank of its latest outgoing edge. These ranks are unique across vertices. All copies of an eligible vertex share a coordinate and other vertices contribute zero vectors. When `E >= K`, the servers use vertex IDs directly. The resulting width is `min(K,E)`.
+Let `K` be the public vertex domain size and `E` the number of active edges. The owner shares `2⌈log₂ K⌉` endpoint bits per edge. The servers build the one-hot messages for the active snapshot. A vertex can witness a directed triangle only if it has both an incoming edge and an outgoing edge.
+
+* **Full** uses the original ID columns and width `K`.
+* **Recompute** and **Reuse** use width `B = min(E, K)`. For `E < K`, a candidate receives the arrival rank of its latest outgoing edge in the window. The label uses `⌈log₂(E + 1)⌉` bits, reserving zero for non-candidates. All copies of a candidate use the same column.
+* **Reuse** retains the source permutation for out-neighbor aggregation. **Recompute** generates the order again. For `E ≥ K` both use the original ID columns and skip label assignment.
 
 For an edge `u → v`, the cycle witnesses are `in(u) ∩ out(v)` and the flow witnesses are `out(u) ∩ in(v)`. The encoding preserves both intersection sizes. The owner divides the cycle sum by three because each cycle contributes once per edge.
 
@@ -75,7 +88,7 @@ The input is a whitespace-separated text file with one `source destination times
 | `--scan sequential` | Evaluate the label recurrence in order |
 | `--max-tuple-mib M` | Limit both dense tuple buffers together to `M` MiB per server, default 1024 |
 
-The secure protocol expects a loop-free snapshot with at most one active copy of each ordered pair. Both directions may coexist. A repeated pair outside the active window is allowed. The native executable checks these assumptions before sharing data. For raw streams with repeated interactions, [prepare.py](scripts/prepare.py) retains the latest occurrence of each ordered pair per snapshot. An empty window returns two zeros.
+The secure protocol expects a loop-free snapshot with at most one active copy of each ordered pair. Both directions may coexist. A repeated pair outside the active window is allowed. The native executable checks these assumptions before sharing data. For raw streams with repeated interactions, [prepare.py](scripts/prepare.py) retains the latest occurrence of each ordered pair per snapshot. For exact counting in the 32-bit ring, the executable checks `E³ < 2⁶⁴` before starting the workers (Appendix C). An empty window returns zero for `B` and both counts.
 
 `cycle` and `flow` are integer counts. `uploaded_edges` and `upload_bytes` refer to newly shared records. `runtime_s` covers the four protocol stages on the slowest server. `server_bytes` sums payload bytes sent by all three servers. `tuple_bytes` measures the two dense table allocations on one server. `stages` includes separate timing, byte, round, non-sort re-sharing and sort counters. [Measurement boundaries](#measurement-boundaries) specify exclusions.
 
@@ -86,21 +99,21 @@ Run commands from the repository root and use a fresh directory for each run. Th
 | Paper item | Entry point | What to inspect |
 | --- | --- | --- |
 | Sections 5–8 | `make demo` | Two snapshots, one new upload and both counts |
-| Section 10.1 | [prepare.py](scripts/prepare.py) and `compare --plan` | Input hashes, time units, active edges and memory requirements |
+| Section 10.1 | [prepare.py](scripts/prepare.py) and `compare --plan` | Input hashes in `manifest.json`, time units, active edges and buffer requirements in the plan |
 | Section 10.2, Figures 7–8 | [experiments.py](scripts/experiments.py) `compare` | Per-snapshot runtime and total server traffic on matching windows |
-| Section 10.3, Table 2 and Figure 9 | `make ablation` | Compare vector widths, permutation reuse and scan order using new executions of the three-server protocol |
+| Section 10.3, Table 2 and Figure 9 | `make ablation` | Vector width, permutation reuse and the two label scans on identical prefixes |
 
-### Encoding ablation
+### Effect of snapshot-specific encoding (Section 10.3)
 
 ```sh
 make ablation
 ```
 
-The command builds TriGuard, executes all four configurations and exports the results under `runs/ablation`. It requires no external datasets, baseline installations or TeX distribution. To apply the [Linux network settings](#measurement-boundaries) in a separate run, use `sh scripts/network.sh make ablation OUT=runs/shaped`.
+This offline experiment builds the executable and writes results to `runs/ablation`. The default run uses local loopback. For a separate run with the [Linux network settings](#measurement-boundaries) from Section 10.1, use `sh scripts/network.sh make ablation OUT=runs/shaped`.
 
-At `K = 256`, each stream starts with `0 → 1`, `1 → 2`, `2 → 0` and `0 → 2`. The generator uses MT19937 with seeds 0–19. Each draw supplies two endpoint IDs from the low two bytes. It rejects loops and repeated ordered pairs. Each stream supplies nine prefixes with `E = 32, 64, 128, 192, 251, 252, 255, 256, 512`.
+The generator fixes `K = 256` and uses 20 MT19937 streams with seeds 0–19. Each starts with `0 → 1`, `1 → 2`, `2 → 0` and `0 → 2`. The remaining ordered pairs are sampled without replacement, excluding self-loops. The nine prefixes have `E = 32, 64, 128, 192, 251, 252, 255, 256, 512`.
 
-The runner executes Full, Recompute and Reuse with a parallel scan and Reuse with a sequential scan. For all 180 snapshots and 720 trials, it checks the cycle and flow counts against both neighbor-set intersections and direct enumeration of two-hop paths. It verifies the stream hashes, owner uploads, vector width, tuple buffers, number of composite orders generated and re-sharing counts for copying and counting. A missing or duplicated trial stops the export.
+The driver runs Full, Recompute and Reuse with a parallel label scan where applicable, then runs Reuse with a sequential scan. It checks both counts on all 180 snapshots by neighbor-set intersection and direct enumeration of two-hop paths. Before writing the summaries, it checks all 720 trial records for matching streams, new uploads, vector widths, tuple buffers, sort counts and re-sharings during copying and counting.
 
 | File | Contents |
 | --- | --- |
@@ -110,7 +123,20 @@ The runner executes Full, Recompute and Reuse with a parallel scan and Reuse wit
 | `ablation.tex` | A booktabs fragment with the columns of Table 2 and one row per prefix size |
 | `scan.tex` | A standalone PGFPlots figure comparing the two scans at the seven sizes in Figure 9 |
 
-The table and figure report the current execution. The implementation counts every exchange in the radix sort and each shuffle phase. Its round counts and traffic can differ from the values printed in the paper. Runtime also depends on the hardware and network. Scan savings use `100 × (1 − Reuse / Full)` on unrounded median runtimes. Negative values indicate a slowdown. At `E >= K` all variants use the original ID columns. Independent runs can differ slightly in elapsed time even with identical protocol counters.
+#### Checking the comparisons
+
+Use the same `E` and stream prefix on both sides of each comparison. The following checks use the operation counts in Section 10.3.
+
+| Comparison | Where to look | Check |
+| --- | --- | --- |
+| Full vs. Recompute at `E = 64` | `ablation.csv` and `breakdown.csv` | `B` drops from 256 to 64. Copying requires `4(3E − 1)B` scalar re-sharings, giving 195,584 and 48,896 respectively |
+| Recompute vs. Reuse at `E = 64` | `sorts` in `ablation.csv` | Both use 64 columns. Reuse generates seven composite orders instead of eight |
+| Sequential vs. parallel Reuse at `E = 128` | `secPrep` rows in `breakdown.csv` | Subtract the 65,024 expansion re-sharings from `reshares`. The label scan uses 6,528 re-sharings sequentially and 10,269 in parallel |
+| All variants at `E = 256` and `512` | `B` and `reshares` in `ablation.csv` | All use 256 ID columns and skip the label scan |
+
+**Permutation reuse.** Use `sorts` to check the single source-order generation saved in Section 10.3. The report separates this operation from its communication cost. In [`RSS::stable_order`](src/rss.cpp), each key bit requires a radix pass. At `K = 256`, the key has eight ID bits and one tuple flag. Each pass takes eight rounds, including the shuffle phases. Keep these implementation-level round and traffic counters separate from the permutation costs reported in Table 2.
+
+The scan plot uses `100 × (1 − Reuse / Full)` on unrounded median runtimes. Negative values indicate a slowdown. The plot omits `E = 251` and `252`, as in Figure 9. The driver times each configuration independently, including the two sizes where all variants follow Full.
 
 For a short run, use `python3 scripts/experiments.py ablation --streams 1 --out runs/short` after `make build`. Set `--seed` to select the first stream seed. To verify a saved run and rebuild its outputs without running the protocol again, use the following commands. Omit `--tex-only` to compile the figure with `pdflatex` and PGFPlots.
 
@@ -120,7 +146,7 @@ python3 scripts/table.py --out runs/ablation
 python3 scripts/plot.py --out runs/ablation --tex-only
 ```
 
-### Prepare temporal inputs
+### Prepare temporal inputs (Section 10.1)
 
 The [preparation script](scripts/prepare.py) accepts local files or fetches public files from [SNAP](https://snap.stanford.edu/data/) when given `--download`. It assigns dense IDs, removes loops and retains the most recent event for each ordered pair in each window. Each `manifest.json` records source hashes, input rows, directed events, removed loops, distinct source and destination counts, their union, the ID domain and the time convention. Per-window entries give the event count, duplicates removed, final `E` and snapshot hash.
 
@@ -133,7 +159,7 @@ python3 scripts/windows.py --data data/mathoverflow
 
 MathOverflow and Ask Ubuntu use interaction timestamps. Reddit combines body and title hyperlinks and converts timestamps to UTC seconds. Pass `--input FILE` in place of `--download` for local files. For local directed triples, use `--format triples`. The default endpoint is the latest timestamp. The default widths are 20,000 through 100,000 seconds in steps of 20,000. Set `--at T`, `--windows W1 W2 ...` and `--domain K` to match a particular experiment. The window audit checks attainable active edge counts across query times.
 
-For the two public Reddit files, the parser counts 858,488 records after excluding both header lines. There are 55,863 distinct sources and 67,180 distinct endpoints across both roles. The dense ID map covers the union so that a destination-only vertex keeps its ID. Check the manifest when comparing with the source count and file line count in Section 10.1.
+For Reddit, `source_vertices` counts 55,863 sources. The ID domain includes destination-only vertices, giving 67,180 distinct endpoints across the two files. The files have 858,490 lines including two headers. The manifest records the 858,488 data rows in `input_records`. Use `K` and the per-window `E` from the manifest when comparing methods.
 
 For temporal DBLP, provide the directed timestamped stream. Replace the input path below with its location.
 
@@ -143,7 +169,7 @@ python3 scripts/prepare.py --dataset dblp --input /path/to/dblp.tsv --format tri
 
 The public SNAP DBLP graph is static and undirected. With `--download`, supply a `--dblp-map FILE` containing one-based row number, direction (`as-listed`, `reverse` or `bidirectional`) and timestamp for each edge. The optional `--dblp-proxy as-listed` uses row order as time and labels the output accordingly. Keep proxy runs separate from temporal DBLP experiments.
 
-### Figures 7 and 8
+### Performance evaluation and comparison (Section 10.2)
 
 Build the executable with `make build` and begin with one prepared input. The comparison driver runs TriGuard alone by default. Each prepared snapshot is a separate invocation. Use multiple `--query` flags on the native executable to study upload reuse.
 
@@ -178,7 +204,7 @@ The runner writes configuration and binary hashes to `run.json` and per-query me
 | `datasets.csv`, `overall.csv` | Arithmetic means of matched ratios by dataset and across all settings. The `n_` columns count available pairs. Missing baselines leave their metrics blank |
 | `breakdown.csv` | Additional stage diagnostics. Use increments for stacked bars. The cumulative value at `secCount` is the query total |
 
-Figures 7–8 depend on the exact inputs, query endpoints, time mapping, hardware and network conditions. The downloader defaults to the final timestamp of each available stream. To repeat a specific run, preserve its manifests and supply the corresponding query settings and directed DBLP input. The local runner co-locates the owner and three server processes. Section 10.1 used a separate owner machine.
+For each run, retain the input manifests, query endpoint, window widths and `run.json` with the results. Pair methods by snapshot hash. Use `--at T` to select the same endpoint on a later run. TriGuard times the four server-side stages described below. Section 10.1 uses a separate graph-owner machine. The local launcher starts the owner and three single-threaded server processes on the same host and records owner uploads separately.
 
 ## Measurement boundaries
 
@@ -203,7 +229,7 @@ The wrapper limits aggregate loopback traffic in the temporary namespace to 1 GB
 
 ## Privacy boundary
 
-Assume a trusted owner, at most one passive non-colluding server and private pairwise channels. Public parameters include the domain, query schedule, timestamps, record counts and configuration. The benchmark uses a single host and native process-local data layouts. It provides no isolation against a host administrator, colluding servers, active deviation or network interception. Loopback transport is unencrypted. Use a controlled host and public test inputs. The tests check functional correctness and communication schedules. They do not constitute a security audit.
+Assume a trusted owner, at most one passive non-colluding server and private pairwise channels. The public inputs include the vertex domain, timestamps, window widths, query schedule, record counts and protocol configuration. The benchmark uses a single host and native process-local data layouts. It provides no isolation against a host administrator, colluding servers, active deviation or network interception. Loopback transport is unencrypted. Use a controlled host and public test inputs. The tests check functional correctness and communication schedules. They do not constitute a security audit.
 
 ## External baselines
 
@@ -220,7 +246,7 @@ Each successful run writes JSON with the method, active edge count `E`, protocol
 
 ### MP-SPDZ
 
-Use [MP-SPDZ v0.4.1](https://github.com/data61/MP-SPDZ/tree/v0.4.1), commit `9f2a641a9427fa01380b262402424798d097c789`. A fresh checkout on Ubuntu can be prepared as follows. The 32-bit ring must be enabled in both the VM and compiler.
+For the MP-SPDZ comparison, use the same public domain for both methods and keep `K ≤ 2³¹`. Use [MP-SPDZ v0.4.1](https://github.com/data61/MP-SPDZ/tree/v0.4.1), commit `9f2a641a9427fa01380b262402424798d097c789`. A fresh checkout on Ubuntu can be prepared as follows. The 32-bit ring must be enabled in both the VM and compiler.
 
 ```bash
 sudo apt-get install -y build-essential clang git cmake python3 openssl libssl-dev \
@@ -241,7 +267,7 @@ python3 baselines/run.py --method mp-spdz --root "$MP_SPDZ_ROOT" \
 cat results/mp-g6.json
 ```
 
-If the TLS setup cannot find `c_rehash`, run `openssl rehash Player-Data` from the dependency checkout after all three certificate pairs are present. The six-edge snapshot has one cycle and one flow triangle. Use the same public ID bound `--vertices K` as TriGuard when comparing protocols. Omitting it selects the smallest domain covering all IDs. The driver uses a private working directory per run and leaves the checkout's input files untouched.
+If the TLS setup cannot find `c_rehash`, run `openssl rehash Player-Data` from the dependency checkout after all three certificate pairs are present. The six-edge snapshot has one cycle and one flow triangle. Omitting `--vertices K` selects the smallest domain covering all observed IDs. The driver uses a private working directory per run and leaves the checkout's input files untouched.
 
 In [triangles.mpc](baselines/triangles.mpc), the three parties input fresh additive shares of each endpoint bit. They combine these shares in the 32-bit replicated ring and build edge, destination-copy and source-copy records. The triple loop only needs the edge records. It caches four endpoint equalities per edge pair and evaluates the two cyclic and six transitive orientations for each unordered triple. The last SIMD block uses zero padding. A secure row shuffle precedes the final sums. For each count, party 0 receives a masked value and party 1 receives the random mask. The owner reconstructs modulo $2^{32}$.
 
@@ -272,7 +298,7 @@ python3 baselines/run.py --method sectric --root "$SECTRIC_ROOT" \
 
 Run one instance at a time on an isolated host or in a separate network namespace. The executable can listen on all interfaces and uses fixed ports. The default timeout is one hour per local query. Set `--timeout SECONDS` to change it.
 
-The runner splits `--epsilon` equally across the vertex domain. Pass `--vertices K` to include isolated vertices. Vertices of degree zero or one contribute a local count of zero before noise is added.
+The comparison uses a total `ε = 1.0` per snapshot and assigns `ε/K` to each local query. Pass `--vertices K` to include isolated vertices. Vertices of degree zero or one contribute a local count of zero before noise is added.
 
 Timing starts after the runner writes the neighbor lists. `runtime_s` includes process startup, local counting, noise generation and aggregation. The comparison uses Sectric for runtime only. Its `cycle`, `flow` and `server_bytes` fields are null.
 
