@@ -134,7 +134,7 @@ Use the same `E` and stream prefix on both sides of each comparison. The followi
 | Sequential vs. parallel Reuse at `E = 128` | `secPrep` rows in `breakdown.csv` | Subtract the 65,024 expansion re-sharings from `reshares`. The label scan uses 6,528 re-sharings sequentially and 10,269 in parallel |
 | All variants at `E = 256` and `512` | `B` and `reshares` in `ablation.csv` | All use 256 ID columns and skip the label scan |
 
-**Permutation reuse.** Use `sorts` to check the single source-order generation saved in Section 10.3. The report separates this operation from its communication cost. In [`RSS::stable_order`](src/rss.cpp), each key bit requires a radix pass. At `K = 256`, the key has eight ID bits and one tuple flag. Each pass takes eight rounds, including the shuffle phases. Keep these implementation-level round and traffic counters separate from the permutation costs reported in Table 2.
+**Permutation reuse.** Use `sorts` to check the single source-order generation saved in Section 10.3. The report separates this operation from its communication cost. In [`RSS::stable_order`](src/rss.cpp), each key bit requires a radix pass. At `K = 256`, the key has eight ID bits and one tuple flag. Each pass takes eight rounds, including the shuffle phases.
 
 The scan plot uses `100 × (1 − Reuse / Full)` on unrounded median runtimes. Negative values indicate a slowdown. The plot omits `E = 251` and `252`, as in Figure 9. The driver times each configuration independently, including the two sizes where all variants follow Full.
 
